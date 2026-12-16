@@ -160,6 +160,11 @@ QT_QPA_PLATFORM=offscreen pytest
 
 The tests build synthetic `.rgadata` files, so no instrument data is needed.
 
+## Author
+
+Written by Tony Yan. More projects and contact details are at
+[tonyxtyan.github.io](https://tonyxtyan.github.io).
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
