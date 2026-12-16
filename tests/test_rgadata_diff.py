@@ -2,7 +2,7 @@
 
 import pytest
 
-from side_projects.rga_visualiser.rgadata_diff import align_masses, compute_difference
+from rga_visualiser.rgadata_diff import align_masses, compute_difference
 
 
 def test_align_masses_is_noop_when_grids_match() -> None:

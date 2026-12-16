@@ -1,38 +1,64 @@
-# RGA visualiser
+# SRS RGA Visualiser
 
-Small, dependency-free parser and interactive spectrum viewer for Stanford
-Research Systems RGASoft `.rgadata` files.
+[![CI](https://github.com/TonyXTYan/SRS-RGA-Visualiser/actions/workflows/ci.yml/badge.svg)](https://github.com/TonyXTYan/SRS-RGA-Visualiser/actions/workflows/ci.yml)
 
-The comparison application uses the same Python virtual environment and
-Plotly/PyQt dependencies as HeLab. It does not require a separate environment.
+Parser and interactive viewers for **Stanford Research Systems RGA** data: the `.rgadata` files that
+SRS's RGASoft writes for its residual gas analysers (RGA100/200/300 series).
 
-The binary layout is not a published interchange format. The parser was
-reverse-engineered from the RGASoft 0.24 file used for this example and checks
-the magic header, embedded JSON configuration, scan sizes, and record bounds
-before accepting a file.
+- **Compare files:** tick `.rgadata` files in a folder and overlay their spectra in one Plotly graph,
+  per file one scan, the mean of every scan, or the mean of a chosen subset; optional normalisation.
+- **Analog history:** RGASoft's automated `Analog` archive as a time × mass heat map or a rotatable 3D
+  surface, with common residual-gas peaks labelled, a real record-time axis and a difference view.
+- **Compare two scans:** two scans side by side with their point-by-point difference.
+- **Standalone page or JSON:** one file to a self-contained HTML spectrum viewer, or to JSON.
+
+The binary layout is not a published interchange format. The parser was reverse-engineered from
+RGASoft 0.24 files; it checks the magic header, the embedded JSON configuration, the scan sizes and
+the record bounds before accepting a file, and refuses anything else rather than guess. Files from
+other RGASoft versions may need small changes: issues and pull requests with a sample file are welcome.
+
+It was written for a helium BEC lab's vacuum system and is shared here in case it helps anyone else
+with an SRS RGA.
+
+## Install
+
+Python 3.11 or newer.
+
+```bash
+git clone https://github.com/TonyXTYan/SRS-RGA-Visualiser.git
+cd SRS-RGA-Visualiser
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -e ".[test]"
+```
+
+### Where it looks for data
+
+The windows open in the first of:
+
+1. `$RGA_DATA_DIR`, if set;
+2. with `$RGA_SHARE_NAME` set, an `RGAData` folder on a network share mounted under `/Volumes`
+   (macOS adds `-1`, `-2`, ... to repeated mount names, so every `/Volumes/<name>*` mount is tried;
+   `$RGA_SHARE_SUBPATH` names the folder inside the share, default `RGAData`);
+3. `~/Documents/RGAData`.
+
+Any folder can also be opened from the window or given on the command line.
 
 ## Run
 
 ### Compare files interactively
 
-Activate the HeLab environment, then launch the comparison window:
-
 ```bash
-source venv/bin/activate
-python -m side_projects.rga_visualiser.rgadata_compare
+rga-compare            # or: python -m rga_visualiser.rgadata_compare
 ```
 
 You can optionally provide the initial folder:
 
 ```bash
-python -m side_projects.rga_visualiser.rgadata_compare /path/to/RGAData
+python -m rga_visualiser.rgadata_compare /path/to/RGAData
 ```
 
 If no folder is given, the window (and the **Open folder…** dialog) defaults to
-the lab's `RGAData` share under `/Volumes/RGA-HOST*/Users/rga/Documents/RGAData`.
-macOS suffixes that mount name with `-1`, `-2`, ... depending on mount order,
-so the app probes every `RGA-HOST*` volume and picks whichever one
-actually contains the `RGAData` folder, rather than assuming a fixed suffix.
+the folder described in [Where it looks for data](#where-it-looks-for-data).
 
 Use **Open folder…** to list `.rgadata` files directly inside a folder. Tick
 files to add them to the Plotly graph. Highlight a file to choose one scan, the
@@ -66,19 +92,18 @@ lower) and sets each point's opacity to `|Δ| / max|Δ|` over the scans shown,
 so unchanged regions fade out and the largest changes are fully opaque.
 
 ```bash
-source venv/bin/activate
-python -m side_projects.rga_visualiser.analog_heatmap_visualiser
+rga-analog             # or: python -m rga_visualiser.analog_heatmap_visualiser
 ```
 
-The window defaults to the mounted lab share's `RGAData/Analog` directory.
+The window defaults to the `Analog` folder inside the default data folder.
 Loading runs in a background worker. It displays exactly the newest 30 scans
 by default and stops reading older files once it has enough data; set the scan
 limit to **All** to load the full archive.
 It is also available from **View Analog history heat map…** in the comparison
 window.
 
-Decoded files are cached in `side_projects/rga_visualiser_cache/scans.sqlite`
-(gitignored), so **Load / refresh** reads only new or changed files from the
+Decoded files are cached in `~/.cache/rga_visualiser/scans.sqlite` (`%LOCALAPPDATA%` on Windows;
+`$RGA_VISUALISER_CACHE` overrides it), so **Load / refresh** reads only new or changed files from the
 share. An entry is used only while the file's size and modification time are
 unchanged; files modified in the last 10 s may still be being written and are
 always read fresh. Files RGASoft left without a complete spectrum are
@@ -93,9 +118,9 @@ Click **Compare two scans…** in the comparison window (or run
 two individual scans, from the same file or two different files:
 
 ```bash
-python -m side_projects.rga_visualiser.rgadata_diff
+rga-diff               # or: python -m rga_visualiser.rgadata_diff
 # or, to preload both sides:
-python -m side_projects.rga_visualiser.rgadata_diff a.rgadata b.rgadata --scan-a 3 --scan-b 5
+python -m rga_visualiser.rgadata_diff a.rgadata b.rgadata --scan-a 3 --scan-b 5
 ```
 
 Pick a file and scan independently for **A** and **B** (a **Swap A ↔ B**
@@ -110,7 +135,7 @@ settings.
 ### Generate one standalone visualisation
 
 ```bash
-python side_projects/rga_visualiser/rga_visualiser.py \
+rga-visualise \
   /path/to/input.rgadata \
   --output /path/to/rga-spectrum.html
 ```
@@ -122,13 +147,19 @@ page is opened.
 For machine-readable output:
 
 ```bash
-python side_projects/rga_visualiser/rga_visualiser.py \
+rga-visualise \
   /path/to/input.rgadata \
   --json /path/to/rga-spectrum.json
 ```
 
-## Included example
+## Tests
 
-`20260817-rga-spectrum.html` is the standalone version of the visualisation
-created from `20260817.rgadata`. The original binary data file is not copied
-into the repository.
+```bash
+QT_QPA_PLATFORM=offscreen pytest
+```
+
+The tests build synthetic `.rgadata` files, so no instrument data is needed.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

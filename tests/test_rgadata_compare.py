@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from side_projects.rga_visualiser.rga_visualiser import RGAData, Scan
-from side_projects.rga_visualiser.rgadata_compare import (
+from rga_visualiser.rga_visualiser import RGAData, Scan
+from rga_visualiser.rgadata_compare import (
     ReductionMode,
     TraceSelection,
     discover_rgadata_files,

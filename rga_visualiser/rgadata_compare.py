@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -39,29 +40,31 @@ if TYPE_CHECKING:
     from .analog_heatmap_visualiser import AnalogHeatmapWindow
     from .rgadata_diff import ScanDiffWindow
 
-_RGADATA_HOST = "RGA-HOST"
-_RGADATA_SUBPATH = Path("Users/rga/Documents/RGAData")
-
-
 def _detect_default_rgadata_folder() -> Path:
-    """Locate the lab's RGAData share under ``/Volumes``.
+    """The folder the windows open first.
 
-    The share is mounted by IP address, and macOS appends a ``-1``,
-    ``-2``, ... suffix to disambiguate it from other mounts of the same
-    name; which suffix ends up on the actual data share depends on mount
-    order, not on anything stable. Instead of assuming a suffix, try
-    every ``RGA-HOST*`` volume and use the first one that really
-    contains the RGAData folder.
+    ``$RGA_DATA_DIR`` when set. Otherwise, with ``$RGA_SHARE_NAME`` set, an RGAData folder on a
+    share mounted under ``/Volumes``: macOS appends ``-1``, ``-2``, ... to repeated mount names, and
+    which suffix the data share gets depends on mount order, so every ``/Volumes/<name>*`` mount is
+    tried and the first that holds ``$RGA_SHARE_SUBPATH`` (default ``RGAData``) wins. Otherwise
+    ``~/Documents/RGAData``, RGASoft's usual folder.
     """
 
-    volumes = Path("/Volumes")
-    candidates = sorted(volumes.glob(f"{_RGADATA_HOST}*")) if volumes.is_dir() else []
-    for candidate in candidates:
-        target = candidate / _RGADATA_SUBPATH
-        if target.is_dir():
-            return target
-    first = candidates[0] if candidates else volumes / f"{_RGADATA_HOST}-1"
-    return first / _RGADATA_SUBPATH
+    explicit = os.environ.get("RGA_DATA_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    share = os.environ.get("RGA_SHARE_NAME")
+    if share:
+        subpath = Path(os.environ.get("RGA_SHARE_SUBPATH", "RGAData"))
+        volumes = Path("/Volumes")
+        candidates = sorted(volumes.glob(f"{share}*")) if volumes.is_dir() else []
+        for candidate in candidates:
+            target = candidate / subpath
+            if target.is_dir():
+                return target
+        first = candidates[0] if candidates else volumes / share
+        return first / subpath
+    return Path.home() / "Documents" / "RGAData"
 
 
 DEFAULT_RGADATA_FOLDER = _detect_default_rgadata_folder()

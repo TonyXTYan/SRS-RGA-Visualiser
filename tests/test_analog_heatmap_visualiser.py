@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from side_projects.rga_visualiser.analog_heatmap_visualiser import (
+from rga_visualiser.analog_heatmap_visualiser import (
     HeatmapData,
     build_figure,
     delta_values,
@@ -16,7 +16,7 @@ from side_projects.rga_visualiser.analog_heatmap_visualiser import (
     scan_time_edges,
     transformed_values,
 )
-from side_projects.rga_visualiser.rga_visualiser import RGAData, Scan
+from rga_visualiser.rga_visualiser import RGAData, Scan
 
 
 def sample_heatmap_data() -> HeatmapData:
@@ -69,7 +69,7 @@ def test_load_limit_returns_exact_newest_scans(
         )
 
     monkeypatch.setattr(
-        "side_projects.rga_visualiser.analog_heatmap_visualiser.parse_rgadata",
+        "rga_visualiser.analog_heatmap_visualiser.parse_rgadata",
         fake_parse,
     )
     data = load_heatmap_data(paths, max_scans=3)
@@ -281,7 +281,7 @@ def _write_rgadata(path: Path, scans: list[list[float]], mtime: float) -> None:
     import os
     import struct
 
-    from side_projects.rga_visualiser.rga_visualiser import BLOCK_MARKER, MAGIC
+    from rga_visualiser.rga_visualiser import BLOCK_MARKER, MAGIC
 
     config = json_module.dumps(
         {"cfgs": [{"startMass": 1, "stopMass": 2, "pointsPerAmu": 1}]}
@@ -303,8 +303,8 @@ def test_scan_cache_serves_unchanged_files_and_rereads_changed(
 ) -> None:
     import time
 
-    from side_projects.rga_visualiser import scan_cache
-    from side_projects.rga_visualiser.rga_visualiser import parse_rgadata
+    from rga_visualiser import scan_cache
+    from rga_visualiser.rga_visualiser import parse_rgadata
 
     source = tmp_path / "Analog-20260820-120000-000.rgadata"
     old = time.time() - 3600
@@ -339,7 +339,7 @@ def test_scan_cache_serves_unchanged_files_and_rereads_changed(
 def test_scan_cache_never_caches_a_file_still_being_written(tmp_path: Path) -> None:
     import time
 
-    from side_projects.rga_visualiser import scan_cache
+    from rga_visualiser import scan_cache
 
     source = tmp_path / "Analog-20260820-120000-000.rgadata"
     _write_rgadata(source, [[1e-9, 2e-9]], time.time())
@@ -353,7 +353,7 @@ def test_scan_cache_never_caches_a_file_still_being_written(tmp_path: Path) -> N
 def test_damaged_cache_falls_back_to_decoding(tmp_path: Path) -> None:
     import time
 
-    from side_projects.rga_visualiser import scan_cache
+    from rga_visualiser import scan_cache
 
     source = tmp_path / "Analog-20260820-120000-000.rgadata"
     database = tmp_path / "scans.sqlite"
@@ -369,8 +369,8 @@ def test_scan_cache_remembers_rejected_files_until_they_change(
 ) -> None:
     import time
 
-    from side_projects.rga_visualiser import scan_cache
-    from side_projects.rga_visualiser.rga_visualiser import parse_rgadata
+    from rga_visualiser import scan_cache
+    from rga_visualiser.rga_visualiser import parse_rgadata
 
     source = tmp_path / "Analog-20260820-120000-000.rgadata"
     old = time.time() - 3600

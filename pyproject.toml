@@ -1,0 +1,36 @@
+[project]
+name = "srs-rga-visualiser"
+version = "0.1.0"
+description = "Parser and interactive viewers for Stanford Research Systems RGASoft .rgadata files"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Tony XT Yan" }]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "plotly>=5.18",
+    "PyQt6>=6.6",
+    "PyQt6-WebEngine>=6.6",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/TonyXTYan/SRS-RGA-Visualiser"
+
+[project.scripts]
+rga-compare = "rga_visualiser.rgadata_compare:main"
+rga-analog = "rga_visualiser.analog_heatmap_visualiser:main"
+rga-diff = "rga_visualiser.rgadata_diff:main"
+rga-visualise = "rga_visualiser.rga_visualiser:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["rga_visualiser"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

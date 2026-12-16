@@ -11,8 +11,10 @@ configuration JSON and the raw numbers (never a pickle); deleting it is safe.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import struct
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -21,9 +23,20 @@ from types import TracebackType
 from .rga_visualiser import RGAData, Scan, parse_rgadata
 
 
-DEFAULT_CACHE_PATH = (
-    Path(__file__).resolve().parent.parent / "rga_visualiser_cache" / "scans.sqlite"
-)
+def _default_cache_path() -> Path:
+    """``$RGA_VISUALISER_CACHE`` if set, else the user's cache folder (``~/.cache`` or
+    ``$XDG_CACHE_HOME`` on Linux and macOS, ``%LOCALAPPDATA%`` on Windows)."""
+    explicit = os.environ.get("RGA_VISUALISER_CACHE")
+    if explicit:
+        return Path(explicit).expanduser()
+    if sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
+        base = Path(os.environ["LOCALAPPDATA"])
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "rga_visualiser" / "scans.sqlite"
+
+
+DEFAULT_CACHE_PATH = _default_cache_path()
 # Bump when parse_rgadata's output changes, so old entries are decoded again.
 PARSER_VERSION = 1
 SETTLE_SECONDS = 10.0
