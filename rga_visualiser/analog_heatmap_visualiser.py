@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import heapq
 import math
 import os
 import re
@@ -44,6 +45,9 @@ _ANALOG_NAME = re.compile(
     r"^Analog-(?P<date>\d{8})-(?P<time>\d{6})-(?P<millis>\d{3})\.rgadata$",
     re.IGNORECASE,
 )
+# RGASoft scan offsets are unsigned 32-bit milliseconds (parse_rgadata).
+# This is an upper bound, not an assumption about normal scan durations.
+_MAX_SCAN_ELAPSED = timedelta(milliseconds=2**32 - 1)
 _VIRIDIS_STOPS: tuple[str, ...] = (
     "#440154",
     "#482878",
@@ -108,12 +112,13 @@ def load_heatmap_data(
 ) -> HeatmapData:
     """Load scans from files sharing one mass grid.
 
-    When ``max_scans`` is set, files are read newest-first until enough scans
-    have been collected, then the exact newest number is returned. Otherwise,
-    the grid used by the most files is selected. Files with a different grid
-    or invalid data are reported rather than interpolated, so the
-    visualisation never invents measurements. With ``cache``, unchanged
-    files are read from the disk cache instead of being decoded again.
+    With max_scans, retain the exact newest scans on the newest-file
+    mass grid, ordered by filename time plus elapsed time. Acquisition
+    files can overlap, so a file is safe to skip only if even its greatest
+    representable elapsed offset is strictly older than the Nth scan.
+    Otherwise, the grid used by the most files is selected. Files with a
+    different grid or invalid data are reported rather than interpolated.
+    With cache, unchanged files are decoded from the disk cache.
     """
 
     if not paths:
@@ -124,60 +129,94 @@ def load_heatmap_data(
     decoded: list[tuple[Path, datetime, RGAData]] = []
     grid_counts: dict[tuple[float, ...], tuple[int, int]] = {}
     newest_grid: tuple[float, ...] | None = None
-    collected_scans = 0
+    # Keep only N spectra in limited mode. The sequence number preserves
+    # the old stable sort's ordering when times are identical.
+    latest: list[tuple[datetime, int, tuple[float, ...], Path]] = []
+    sequence = 0
     skipped: list[str] = []
     total = len(paths)
     for completed, path in enumerate(reversed(paths), start=1):
         try:
             file_time = parse_analog_timestamp(path)
+            if (
+                max_scans is not None
+                and len(latest) == max_scans
+                and latest[0][0] - file_time > _MAX_SCAN_ELAPSED
+            ):
+                # Even a scan at the maximum uint32 offset cannot enter
+                # the current top N. Strict inequality retains time ties.
+                continue
             data = cache.load(path) if cache is not None else parse_rgadata(path)
             if max_scans is not None:
+                if newest_grid is not None and data.masses != newest_grid:
+                    raise ValueError("mass grid differs from the newest grid")
+                if not data.scans:
+                    raise ValueError("no complete scans found")
+                # Cache entries originate from the same decoder. Reject
+                # damaged or impossible elapsed offsets, not invented data.
+                if any(
+                    not 0 <= scan.elapsed_seconds <= _MAX_SCAN_ELAPSED.total_seconds()
+                    for scan in data.scans
+                ):
+                    raise ValueError("scan elapsed time is outside the RGASoft uint32 range")
+                # Validate the timestamps before retaining any of this file.
+                maximum_offset = timedelta(seconds=max(scan.elapsed_seconds for scan in data.scans))
+                if file_time > datetime.max - maximum_offset:
+                    raise ValueError("scan timestamp exceeds the supported datetime range")
                 if newest_grid is None:
                     newest_grid = data.masses
-                if data.masses != newest_grid:
-                    raise ValueError("mass grid differs from the newest grid")
-            decoded.append((path, file_time, data))
-            count, newest_position = grid_counts.get(data.masses, (0, completed))
-            grid_counts[data.masses] = (count + 1, newest_position)
-            collected_scans += len(data.scans)
-        except (OSError, ValueError, struct.error) as exc:
+                for scan in data.scans:
+                    sequence += 1
+                    item = (
+                        file_time + timedelta(seconds=scan.elapsed_seconds),
+                        sequence,
+                        scan.values,
+                        path,
+                    )
+                    if len(latest) < max_scans:
+                        heapq.heappush(latest, item)
+                    elif item[:2] > latest[0][:2]:
+                        heapq.heapreplace(latest, item)
+            else:
+                decoded.append((path, file_time, data))
+                count, newest_position = grid_counts.get(data.masses, (0, completed))
+                grid_counts[data.masses] = (count + 1, newest_position)
+        except (OSError, ValueError, struct.error, OverflowError) as exc:
             skipped.append(f"{path.name}: {exc}")
-        if progress is not None:
-            progress(completed, total)
-        if max_scans is not None and collected_scans >= max_scans:
-            break
-
-    if not decoded:
-        detail = skipped[0] if skipped else "no complete scans found"
-        raise ValueError(f"Could not load automated RGA data: {detail}")
+        finally:
+            if progress is not None:
+                progress(completed, total)
 
     if max_scans is not None:
-        if newest_grid is None:
-            raise ValueError("Could not determine the newest mass grid")
+        if newest_grid is None or not latest:
+            detail = skipped[0] if skipped else "no complete scans found"
+            raise ValueError(f"Could not load automated RGA data: {detail}")
         reference_masses = newest_grid
+        rows = [(row[0], row[2], row[3]) for row in sorted(latest)]
     else:
+        if not decoded:
+            detail = skipped[0] if skipped else "no complete scans found"
+            raise ValueError(f"Could not load automated RGA data: {detail}")
         # Prefer the grid used by the most files; ties favour the newest grid.
         reference_masses = max(
             grid_counts,
             key=lambda masses: (grid_counts[masses][0], -grid_counts[masses][1]),
         )
-
-    rows: list[tuple[datetime, tuple[float, ...], Path]] = []
-    for path, file_time, data in decoded:
-        if data.masses != reference_masses:
-            skipped.append(f"{path.name}: mass grid differs from the dominant grid")
-            continue
-        rows.extend(
-            (
-                file_time + timedelta(seconds=scan.elapsed_seconds),
-                scan.values,
-                path,
+        rows = []
+        for path, file_time, data in decoded:
+            if data.masses != reference_masses:
+                skipped.append(f"{path.name}: mass grid differs from the dominant grid")
+                continue
+            rows.extend(
+                (
+                    file_time + timedelta(seconds=scan.elapsed_seconds),
+                    scan.values,
+                    path,
+                )
+                for scan in data.scans
             )
-            for scan in data.scans
-        )
-    rows.sort(key=lambda row: row[0])
-    if max_scans is not None:
-        rows = rows[-max_scans:]
+        rows.sort(key=lambda row: row[0])
+
     return HeatmapData(
         masses=reference_masses,
         times=tuple(row[0] for row in rows),
