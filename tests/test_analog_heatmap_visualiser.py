@@ -52,7 +52,7 @@ def test_load_limit_returns_exact_newest_scans(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paths = [
-        Path("Analog-20260819-120000-000.rgadata"),
+        Path("Analog-20260601-120000-000.rgadata"),
         Path("Analog-20260820-120000-000.rgadata"),
     ]
     parsed_paths: list[Path] = []
@@ -78,6 +78,72 @@ def test_load_limit_returns_exact_newest_scans(
     assert len(data.times) == 3
     assert data.times[0] == datetime(2026, 8, 20, 12, 0, 1)
     assert data.source_files == 1
+
+
+def test_latest_scans_include_overlapping_older_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = [
+        Path("Analog-20260820-100000-000.rgadata"),
+        Path("Analog-20260820-100100-000.rgadata"),
+    ]
+    def fake_parse(path: Path) -> RGAData:
+        scans = (
+            Scan(0, 0.0, (1.0, 2.0)),
+            Scan(0, 120.0, (7.0, 8.0)),
+        ) if path == paths[0] else (Scan(0, 0.0, (3.0, 4.0)),)
+        return RGAData(metadata={}, masses=(1.0, 2.0), scans=scans)
+
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", fake_parse)
+    progress = []
+    result = load_heatmap_data(paths, max_scans=1, progress=lambda done, total: progress.append((done, total)))
+    assert result.times == (datetime(2026, 8, 20, 10, 2),)
+    assert result.values == ((7.0, 8.0),)
+    assert result.source_files == 1
+    assert progress == [(1, 2), (2, 2)]
+
+
+def test_latest_scan_bound_includes_equal_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A uint32 timing word is elapsed milliseconds: exactly this maximum
+    # can land on the current cutoff, so an equality must not be pruned.
+    from datetime import timedelta
+
+    older = Path("Analog-20260801-000000-000.rgadata")
+    t = parse_analog_timestamp(older) + timedelta(milliseconds=2**32 - 1)
+    newer = Path("Analog-" + t.strftime("%Y%m%d-%H%M%S-") + f"{t.microsecond // 1000:03}" + ".rgadata")
+    parsed = []
+    def fake_parse(path: Path) -> RGAData:
+        parsed.append(path)
+        scans = (
+            Scan(0, 0.0, (1.0, 2.0)),
+            Scan(0, (2**32 - 1) / 1000.0, (7.0, 8.0)),
+        ) if path == older else (Scan(0, 0.0, (3.0, 4.0)),)
+        return RGAData(metadata={}, masses=(1.0, 2.0), scans=scans)
+
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", fake_parse)
+    result = load_heatmap_data([older, newer], max_scans=1)
+    assert parsed == [newer, older]
+    assert result.times == (t,)
+    # Preserve the previous stable sort's tie ordering (older file visited last).
+    assert result.values == ((7.0, 8.0),)
+
+
+def test_latest_overlap_keeps_newest_mass_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = [
+        Path("Analog-20260820-100000-000.rgadata"),
+        Path("Analog-20260820-100100-000.rgadata"),
+        Path("Analog-20260820-100200-000.rgadata"),
+    ]
+    def fake_parse(path: Path) -> RGAData:
+        masses = (3.0, 4.0) if path == paths[0] else (1.0, 2.0)
+        elapsed = 180.0 if path != paths[-1] else 0.0
+        scans = (Scan(0, 0.0, (1.0, 2.0)), Scan(0, elapsed, (5.0, 6.0))) if elapsed else (Scan(0, 0.0, (3.0, 4.0)),)
+        return RGAData(metadata={}, masses=masses, scans=scans)
+
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", fake_parse)
+    result = load_heatmap_data(paths, max_scans=1)
+    assert result.masses == (1.0, 2.0)
+    assert result.times == (datetime(2026, 8, 20, 10, 4),)
+    assert result.values == ((5.0, 6.0),)
+    assert result.skipped_files == (paths[0].name + ": mass grid differs from the newest grid",)
 
 
 def test_log_transform_omits_non_positive_values() -> None:
