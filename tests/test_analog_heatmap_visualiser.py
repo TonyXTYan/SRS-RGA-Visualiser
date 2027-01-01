@@ -1,6 +1,9 @@
 """Focused tests for the automated analogue RGA heat-map visualiser."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
+import json
+import random
+import struct
 from pathlib import Path
 
 import pytest
@@ -52,7 +55,7 @@ def test_load_limit_returns_exact_newest_scans(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paths = [
-        Path("Analog-20260819-120000-000.rgadata"),
+        Path("Analog-20260601-120000-000.rgadata"),
         Path("Analog-20260820-120000-000.rgadata"),
     ]
     parsed_paths: list[Path] = []
@@ -78,6 +81,111 @@ def test_load_limit_returns_exact_newest_scans(
     assert len(data.times) == 3
     assert data.times[0] == datetime(2026, 8, 20, 12, 0, 1)
     assert data.source_files == 1
+
+
+def test_latest_scans_include_overlapping_older_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = [
+        Path("Analog-20260820-100000-000.rgadata"),
+        Path("Analog-20260820-100100-000.rgadata"),
+    ]
+    def fake_parse(path: Path) -> RGAData:
+        scans = (
+            Scan(0, 0.0, (1.0, 2.0)),
+            Scan(0, 120.0, (7.0, 8.0)),
+        ) if path == paths[0] else (Scan(0, 0.0, (3.0, 4.0)),)
+        return RGAData(metadata={}, masses=(1.0, 2.0), scans=scans)
+
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", fake_parse)
+    progress = []
+    result = load_heatmap_data(paths, max_scans=1, progress=lambda done, total: progress.append((done, total)))
+    assert result.times == (datetime(2026, 8, 20, 10, 2),)
+    assert result.values == ((7.0, 8.0),)
+    assert result.source_files == 1
+    assert progress == [(1, 2), (2, 2)]
+
+
+def test_latest_scan_bound_includes_equal_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A uint32 timing word is elapsed milliseconds: exactly this maximum
+    # can land on the current cutoff, so an equality must not be pruned.
+    older = Path("Analog-20260801-000000-000.rgadata")
+    t = parse_analog_timestamp(older) + timedelta(milliseconds=2**32 - 1)
+    newer = Path("Analog-" + t.strftime("%Y%m%d-%H%M%S-") + f"{t.microsecond // 1000:03}" + ".rgadata")
+    parsed = []
+    def fake_parse(path: Path) -> RGAData:
+        parsed.append(path)
+        scans = (
+            Scan(0, 0.0, (1.0, 2.0)),
+            Scan(0, (2**32 - 1) / 1000.0, (7.0, 8.0)),
+        ) if path == older else (Scan(0, 0.0, (3.0, 4.0)),)
+        return RGAData(metadata={}, masses=(1.0, 2.0), scans=scans)
+
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", fake_parse)
+    result = load_heatmap_data([older, newer], max_scans=1)
+    assert parsed == [newer, older]
+    assert result.times == (t,)
+    # Preserve the previous stable sort's tie ordering (older file visited last).
+    assert result.values == ((7.0, 8.0),)
+
+
+def test_latest_overlap_keeps_newest_mass_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = [
+        Path("Analog-20260820-100000-000.rgadata"),
+        Path("Analog-20260820-100100-000.rgadata"),
+        Path("Analog-20260820-100200-000.rgadata"),
+    ]
+    def fake_parse(path: Path) -> RGAData:
+        masses = (3.0, 4.0) if path == paths[0] else (1.0, 2.0)
+        elapsed = 180.0 if path != paths[-1] else 0.0
+        scans = (Scan(0, 0.0, (1.0, 2.0)), Scan(0, elapsed, (5.0, 6.0))) if elapsed else (Scan(0, 0.0, (3.0, 4.0)),)
+        return RGAData(metadata={}, masses=masses, scans=scans)
+
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", fake_parse)
+    result = load_heatmap_data(paths, max_scans=1)
+    assert result.masses == (1.0, 2.0)
+    assert result.times == (datetime(2026, 8, 20, 10, 4),)
+    assert result.values == ((5.0, 6.0),)
+    assert result.skipped_files == (paths[0].name + ": mass grid differs from the newest grid",)
+
+
+def test_raw_rgadata_uint32_end_time(tmp_path: Path) -> None:
+    from rga_visualiser.rga_visualiser import MAGIC, BLOCK_MARKER, parse_rgadata
+
+    def write(path: Path, samples: list[tuple[int, float]]) -> None:
+        config = json.dumps({"cfgs": [{"startMass": 1, "stopMass": 2, "pointsPerAmu": 1}]}).encode()
+        payload = MAGIC + BLOCK_MARKER + struct.pack("<I", len(config)) + config
+        payload += BLOCK_MARKER + struct.pack("<I", 0)
+        for index, (elapsed, value) in enumerate(samples):
+            if index:
+                payload += struct.pack("<I", elapsed)
+            payload += struct.pack("<IIff", 0, 2, value, value + 1)
+        path.write_bytes(payload)
+
+    older = tmp_path / "Analog-20260801-000000-000.rgadata"
+    t = parse_analog_timestamp(older) + timedelta(milliseconds=2**32 - 1)
+    newer = tmp_path / ("Analog-" + t.strftime("%Y%m%d-%H%M%S-") + f"{t.microsecond // 1000:03}" + ".rgadata")
+    write(older, [(0, 1.0), (2**32 - 1, 7.0)])
+    write(newer, [(0, 3.0)])
+    assert parse_rgadata(older).scans[-1].elapsed_seconds == (2**32 - 1) / 1000
+    assert load_heatmap_data([older, newer], max_scans=1).values == ((7.0, 8.0),)
+
+
+def test_bounded_heap_agrees_with_full_stable_sort(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Deterministic overlapping files; distinct offsets and equal-time ties.
+    rng = random.Random(19)
+    paths = [Path(f"Analog-20260820-10{i // 60:02}{i % 60:02}-000.rgadata") for i in range(120)]
+    data = {}
+    for i, path in enumerate(paths):
+        offsets = [0.0, float(rng.randrange(0, 200)), float(rng.randrange(0, 200))]
+        data[path] = RGAData(metadata={}, masses=(1.0, 2.0), scans=tuple(
+            Scan(0, offset, (float(i * 3 + j), float(i * 3 + j + 1)))
+            for j, offset in enumerate(offsets)
+        ))
+    monkeypatch.setattr("rga_visualiser.analog_heatmap_visualiser.parse_rgadata", data.__getitem__)
+    full = load_heatmap_data(paths)
+    for limit in (1, 2, 30, 120, 360, 999):
+        latest = load_heatmap_data(paths, max_scans=limit)
+        assert latest.times == full.times[-limit:]
+        assert latest.values == full.values[-limit:]
 
 
 def test_log_transform_omits_non_positive_values() -> None:
@@ -334,6 +442,56 @@ def test_scan_cache_serves_unchanged_files_and_rereads_changed(
         assert cache.hits == 0
     assert len(changed.scans) == 1
     assert decoded == [source]
+
+
+def test_corrupt_cache_row_is_reparsed_during_overlapping_latest_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    import time
+
+    from rga_visualiser import scan_cache
+    from rga_visualiser.rga_visualiser import parse_rgadata
+
+    older = tmp_path / "Analog-20260820-100000-000.rgadata"
+    newer = tmp_path / "Analog-20260820-100000-500.rgadata"
+    old_mtime = time.time() - 3600
+    _write_rgadata(older, [[1.0, 2.0], [7.0, 8.0]], old_mtime)
+    _write_rgadata(newer, [[3.0, 4.0]], old_mtime)
+    database = tmp_path / "cache" / "scans.sqlite"
+
+    with scan_cache.ScanCache(database) as cache:
+        cache.load(older)
+        cache.load(newer)
+
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "UPDATE files SET scan_values = ? WHERE path = ?",
+            ("corrupted", str(older.absolute())),
+        )
+
+    decoded: list[Path] = []
+
+    def counting_parse(path: Path) -> object:
+        decoded.append(path)
+        return parse_rgadata(path)
+
+    monkeypatch.setattr(scan_cache, "parse_rgadata", counting_parse)
+    with scan_cache.ScanCache(database) as cache:
+        result = load_heatmap_data([older, newer], max_scans=1, cache=cache)
+        assert cache.hits == 1  # newer row hit; damaged older row was reparsed
+    assert decoded == [older]
+    assert result.times == (datetime(2026, 8, 20, 10, 0, 1),)
+    assert result.values == ((7.0, 8.0),)
+    assert result.source_files == 1
+
+    # The repaired row remains a cache hit on the next heatmap load.
+    with scan_cache.ScanCache(database) as cache:
+        repaired = load_heatmap_data([older, newer], max_scans=1, cache=cache)
+        assert cache.hits == 2
+    assert repaired.times == result.times
+    assert repaired.values == result.values
+    assert decoded == [older]
 
 
 def test_scan_cache_never_caches_a_file_still_being_written(tmp_path: Path) -> None:

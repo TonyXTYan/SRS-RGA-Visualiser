@@ -73,7 +73,12 @@ def _pack(code: str, values: Sequence[float]) -> bytes:
 
 
 def _unpack(code: str, blob: bytes) -> tuple[float, ...]:
-    return struct.unpack(f"<{len(blob) // struct.calcsize(code)}{code}", blob)
+    if not isinstance(blob, bytes):
+        raise ValueError("cached numeric array is not a BLOB")
+    width = struct.calcsize(code)
+    if len(blob) % width:
+        raise ValueError("cached numeric BLOB has a misaligned length")
+    return struct.unpack(f"<{len(blob) // width}{code}", blob)
 
 
 def _encode(data: RGAData) -> tuple[str, bytes, bytes, bytes, bytes, bytes]:
@@ -98,13 +103,17 @@ def _decode(
     scan_values: bytes,
 ) -> RGAData:
     values = _unpack("f", scan_values)
+    mass_grid = _unpack("d", masses)
+    indices = _unpack("q", config_indices)
+    times = _unpack("d", elapsed)
+    counts = _unpack("q", point_counts)
+    if not indices or len(indices) != len(times) or len(indices) != len(counts):
+        raise ValueError("cached scan metadata arrays have inconsistent lengths")
+    if any(count != len(mass_grid) for count in counts):
+        raise ValueError("cached scan point counts do not match the mass grid")
     scans: list[Scan] = []
     cursor = 0
-    for config_index, elapsed_seconds, count in zip(
-        _unpack("q", config_indices),
-        _unpack("d", elapsed),
-        _unpack("q", point_counts),
-    ):
+    for config_index, elapsed_seconds, count in zip(indices, times, counts):
         scans.append(
             Scan(
                 int(config_index),
@@ -120,7 +129,7 @@ def _decode(
         raise ValueError("cached metadata is not an object")
     return RGAData(
         metadata=loaded,
-        masses=tuple(float(mass) for mass in _unpack("d", masses)),
+        masses=tuple(float(mass) for mass in mass_grid),
         scans=tuple(scans),
     )
 
@@ -209,7 +218,7 @@ class ScanCache:
             if row is not None:
                 try:
                     data = _decode(*row)
-                except (ValueError, OverflowError) as exc:
+                except (ValueError, OverflowError, TypeError, struct.error) as exc:
                     data = None
                     self.problem = f"cache entry ignored: {exc}"
                 if data is not None:

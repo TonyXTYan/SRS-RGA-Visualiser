@@ -97,8 +97,13 @@ rga-analog             # or: python -m rga_visualiser.analog_heatmap_visualiser
 
 The window defaults to the `Analog` folder inside the default data folder.
 Loading runs in a background worker. It displays exactly the newest 30 scans
-by default and stops reading older files once it has enough data; set the scan
-limit to **All** to load the full archive.
+by actual acquisition time (filename timestamp plus each scan's elapsed time)
+on the newest valid file's mass grid. Files can overlap, so the loader retains
+only the newest N spectra across files, rather than collecting the entire
+archive. It skips an older file only when even its maximum representable elapsed time (uint32 milliseconds, approximately 49.7
+days) cannot reach the current cutoff. Recent overlapping files may therefore
+need checking on load or refresh. Set the scan limit to **All** to load the full
+archive using the dominant mass grid.
 It is also available from **View Analog history heat map…** in the comparison
 window.
 
